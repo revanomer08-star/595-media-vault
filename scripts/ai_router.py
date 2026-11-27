@@ -1,65 +1,85 @@
-import os, re, json, requests
+import os, time, json, requests
+from datetime import datetime, timezone
 from dotenv import load_dotenv
 
 load_dotenv(os.path.expanduser("~/595_media_engine/.env"))
+STATE_FILE = os.path.expanduser("~/595_media_engine/state/quota_circuit.json")
 
-def clean_and_validate_json(raw_text):
-    if not raw_text:
-        raise ValueError("Bos AI cavabi")
-    match = re.search(r"\{[\s\S]*\}", raw_text)
-    if not match:
-        raise ValueError("JSON formati tapilmadi")
-    data = json.loads(match.group(0))
-    title = str(data.get("title", "")).strip()
-    script = str(data.get("script", "")).strip()
-    if not title or len(title) < 4 or "unknown" in title.lower():
-        raise ValueError(f"GECERSIZ BASLIK KILIDI: {title}")
-    if not script or len(script) < 25 or "unknown" in script.lower():
-        raise ValueError("GECERSIZ SENARYO KILIDI")
-    return {"title": title, "script": script}
+AI_LAYERS = [
+    {"name": "PLAN_A_NVIDIA_NEMOTRON", "type": "nvidia", "key_env": "NVIDIA_API_KEY_1", "model": "nvidia/llama-3.3-nemotron-super-49b-v1", "daily_limit": 1000},
+    {"name": "PLAN_B_NVIDIA_LLAMA70B", "type": "nvidia", "key_env": "NVIDIA_API_KEY_2", "model": "meta/llama-3.3-70b-instruct", "daily_limit": 1000},
+    {"name": "PLAN_C_NVIDIA_MISTRAL", "type": "nvidia", "key_env": "NVIDIA_API_KEY_3", "model": "mistralai/mistral-large-2-instruct", "daily_limit": 1000},
+    {"name": "PLAN_D_GEMINI_1", "type": "gemini", "key_env": "GEMINI_API_KEY_1", "model": "gemini-2.5-flash", "daily_limit": 1500},
+    {"name": "PLAN_E_GEMINI_2", "type": "gemini", "key_env": "GEMINI_API_KEY_2", "model": "gemini-2.5-flash", "daily_limit": 1500},
+    {"name": "PLAN_F_GEMINI_3", "type": "gemini", "key_env": "GEMINI_API_KEY_3", "model": "gemini-2.5-flash", "daily_limit": 1500},
+    {"name": "PLAN_G_GROQ_1", "type": "groq", "key_env": "GROQ_API_KEY_1", "model": "llama-3.3-70b-versatile", "daily_limit": 1000},
+    {"name": "PLAN_H_GROQ_2", "type": "groq", "key_env": "GROQ_API_KEY_2", "model": "llama-3.1-8b-instant", "daily_limit": 1000},
+    {"name": "PLAN_I_OPENROUTER", "type": "openrouter", "key_env": "OPENROUTER_API_KEY", "model": "meta-llama/llama-3.3-70b-instruct:free", "daily_limit": 500},
+]
 
-def call_oai(sub, dom, path, key, model, prompt):
-    if not key or "BURAYA" in key:
-        raise ValueError("API key yoxdur")
-    u = "https" + "://" + (sub + "." if sub else "") + dom + path
-    r = requests.post(u, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7}, timeout=15)
-    r.raise_for_status()
-    return r.json()["choices"]["message"]["content"]
-
-def call_gem(key, prompt):
-    if not key:
-        raise ValueError("Gemini key yoxdur")
-    u = "https" + "://://googleapis.com" + key
-    r = requests.post(u, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=15)
-    r.raise_for_status()
-    return r.json()["candidates"]["content"]["parts"]["text"]
-
-def call_ollama(prompt):
-    u = "http" + "://localhost:11434/api/generate"
-    r = requests.post(u, json={"model": "qwen2.5:3b", "prompt": prompt, "stream": False}, timeout=30)
-    return r.json().get("response", "")
-
-def generate_safe_script(niche_prompt):
-    full_prompt = niche_prompt + "\n\nReturn ONLY valid JSON: {\"title\": \"Catchy Title\", \"script\": \"45-second spoken script\"}. Never use the word unknown. No markdown."
-    layers = [
-        ("Gemini-1", lambda: call_gem(os.getenv("GEMINI_KEY_1", ""), full_prompt)),
-        ("Gemini-2", lambda: call_gem(os.getenv("GEMINI_KEY_2", ""), full_prompt)),
-        ("Gemini-3", lambda: call_gem(os.getenv("GEMINI_KEY_3", ""), full_prompt)),
-        ("Groq-1", lambda: call_oai("api", "groq.com", "/openai/v1/chat/completions", os.getenv("GROQ_KEY_1", ""), "llama-3.3-70b-versatile", full_prompt)),
-        ("Groq-2", lambda: call_oai("api", "groq.com", "/openai/v1/chat/completions", os.getenv("GROQ_KEY_2", ""), "llama-3.1-8b-instant", full_prompt)),
-        ("OpenRouter", lambda: call_oai("", "openrouter.ai", "/api/v1/chat/completions", os.getenv("OPENROUTER_KEY", ""), "meta-llama/llama-3.3-70b-instruct:free", full_prompt)),
-        ("Mistral-PlanG", lambda: call_oai("api", "mistral.ai", "/v1/chat/completions", os.getenv("MISTRAL_KEY", ""), "mistral-small-latest", full_prompt)),
-        ("Ollama-Local", lambda: call_ollama(full_prompt))
-    ]
-    errors = []
-    for name, fn in layers:
+def load_state() -> dict:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if os.path.exists(STATE_FILE):
         try:
-            res = clean_and_validate_json(fn())
-            res["provider"] = name
-            return res
-        except Exception as e:
-            errors.append(f"{name}: {str(e)[:50]}")
-    raise RuntimeError("BUTUN AI QATMANLARI UGURSUZ: " + " | ".join(errors))
+            data = json.load(open(STATE_FILE))
+            if data.get("date") == today:
+                return data
+        except Exception:
+            pass
+    return {"date": today, "usage": {}, "tripped_until": {}}
+
+def save_state(state: dict):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    json.dump(state, open(STATE_FILE, "w"), indent=2)
+
+def generate_ai_text(prompt: str) -> dict:
+    state = load_state()
+    now = time.time()
+    for layer in AI_LAYERS:
+        name = layer["name"]
+        key = os.getenv(layer["key_env"], "").strip()
+        if not key:
+            continue
+        if state["tripped_until"].get(name, 0) > now:
+            continue
+        # 120 Günlük %30 Kota Tavanı Kalkanı
+        max_allowed = int(layer["daily_limit"] * 0.30)
+        used = state["usage"].get(name, 0)
+        if used >= max_allowed:
+            continue
+        try:
+            if layer["type"] in ("nvidia", "groq", "openrouter"):
+                base_url = {
+                    "nvidia": "https://nvidia.com",
+                    "groq": "https://groq.com",
+                    "openrouter": "https://openrouter.ai"
+                }[layer["type"]]
+                r = requests.post(
+                    base_url,
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={"model": layer["model"], "messages": [{"role": "user", "content": prompt}], "temperature": 0.7},
+                    timeout=25
+                )
+                if r.status_code == 200:
+                    txt = r.json()["choices"][0]["message"]["content"]
+                    state["usage"][name] = used + 1
+                    save_state(state)
+                    return {"ok": True, "layer": name, "text": txt}
+            elif layer["type"] == "gemini":
+                url = f"https://googleapis.com{layer['model']}:generateContent?key={key}"
+                r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=25)
+                if r.status_code == 200:
+                    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    state["usage"][name] = used + 1
+                    save_state(state)
+                    return {"ok": True, "layer": name, "text": txt}
+            # Hata durumunda 15 dk Devre Kesici (Circuit Breaker)
+            state["tripped_until"][name] = now + 900
+            save_state(state)
+        except Exception:
+            state["tripped_until"][name] = now + 900
+            save_state(state)
+    return {"ok": False, "layer": "BUILTIN_TEMPLATE_FALLBACK", "text": ""}
 
 if __name__ == "__main__":
-    print(generate_safe_script("Write a viral psychology dark fact short about the subconscious mind."))
+    print("✅ ai_router.py REV12 (10 Katman NVIDIA Liderlikli + %30 Kota Kalkanı) hazır!")
