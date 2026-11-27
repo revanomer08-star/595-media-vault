@@ -1,0 +1,6 @@
+.env
+venv/
+temp/
+logs/
+*.json
+n8n_app/
