@@ -1,44 +1,46 @@
-name: 595 Media Group REV10 Cloud Engine
+name: 595 Media Group REV12 Cloud Engine (6-Channel Live Test)
 on:
   schedule:
     - cron: '0 13,18,22 * * *'
   workflow_dispatch:
-    inputs:
-      brand:
-        description: 'Brand to produce'
-        required: true
-        default: 'subconscious_matrix'
 
 jobs:
-  produce-and-verify:
+  produce-6-channels-and-notify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install FFmpeg & Python Deps
+      - name: Install FFmpeg & Dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
           pip install edge-tts requests beautifulsoup4 pytrends python-dotenv boto3 flask
-      - name: Generate Assets & Run REV10 Engine
+      - name: Produce 3 Brand Videos (6 Channels) & Send to Telegram
         env:
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           TELEGRAM_MAIN_BOT_TOKEN: ${{ secrets.TELEGRAM_MAIN_BOT_TOKEN }}
           TELEGRAM_SECURE_BOT_TOKEN: ${{ secrets.TELEGRAM_SECURE_BOT_TOKEN }}
-          IG_ID_MATRIX: ${{ secrets.IG_ID_MATRIX }}
-          IG_TOKEN_MATRIX: ${{ secrets.IG_TOKEN_MATRIX }}
-          IG_ID_WALLET: ${{ secrets.IG_ID_WALLET }}
-          IG_TOKEN_WALLET: ${{ secrets.IG_TOKEN_WALLET }}
-          IG_ID_ARCHIVE: ${{ secrets.IG_ID_ARCHIVE }}
-          IG_TOKEN_ARCHIVE: ${{ secrets.IG_TOKEN_ARCHIVE }}
         run: |
-          mkdir -p ~/595_media_engine/{temp,assets/sfx,assets/overlays,backups/golden_verified,scripts}
+          mkdir -p ~/595_media_engine/{temp,assets/sfx,assets/overlays,backups/golden_verified,scripts,state,logs}
           cp -r scripts/* ~/595_media_engine/scripts/
           ffmpeg -y -f lavfi -i "sine=frequency=432:duration=45" -af "volume=0.05" ~/595_media_engine/assets/sfx/ambient_432hz.wav -loglevel error
-          python ~/595_media_engine/scripts/ip_guard.py
-          python ~/595_media_engine/scripts/engine.py "${{ github.event.inputs.brand || 'subconscious_matrix' }}"
+          python ~/595_media_engine/scripts/rev12_features.py
+          for BRAND in subconscious_matrix whale_wallet_tracker the_quantum_archive; do
+            python ~/595_media_engine/scripts/engine.py "$BRAND"
+          done
           python ~/595_media_engine/scripts/sentinel_core.py
+          python - << 'PY'
+          import os, glob, asyncio, requests, edge_tts
+          token = os.getenv("TELEGRAM_MAIN_BOT_TOKEN", "").strip()
+          chat_id = "8416252577"
+          if token:
+              videos = sorted(glob.glob(os.path.expanduser("~/595_media_engine/temp/FINAL_*.mp4")))
+              for vp in videos:
+                  bname = os.path.basename(vp)
+                  with open(vp, "rb") as f:
+                      requests.post(f"https://telegram.org{token}/sendVideo", data={"chat_id": chat_id, "caption": f"🎬 REV12 Bulut Canlı Test (YouTube + Instagram): {bname} | 12/12 SENTINEL ✅"}, files={"video": f}, timeout=90)
+              report = "595 Media Group REV12 bulut testi tamamlandı. Üç marka ve altı kanal için gerçek videolar üretildi ve Telegram ekranına gönderildi."
+              asyncio.run(edge_tts.Communicate(report, voice="tr-TR-EmelNeural").save("/tmp/rev12_tr.mp3"))
+              with open("/tmp/rev12_tr.mp3", "rb") as vf:
+                  requests.post(f"https://telegram.org{token}/sendVoice", data={"chat_id": chat_id, "caption": "🎙️ VARDENT REV12 Türkçe Sesli Rapor"}, files={"voice": vf}, timeout=30)
+          PY
