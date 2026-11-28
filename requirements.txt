@@ -1,0 +1,7 @@
+flask
+requests
+python-dotenv
+edge-tts
+boto3
+beautifulsoup4
+pytrends
