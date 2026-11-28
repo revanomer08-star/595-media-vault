@@ -7,7 +7,7 @@ RENDER_URL = "https://onrender.com"
 MAIN_TOKEN = os.getenv("TELEGRAM_MAIN_BOT_TOKEN", "").strip()
 SECURE_TOKEN = os.getenv("TELEGRAM_SECURE_BOT_TOKEN", "").strip()
 
-def send_tg(token: str, chat_id: str, text: str, reply_markup: dict = None):
+def send_tg(token, chat_id, text, reply_markup=None):
     if not token:
         return
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
@@ -18,7 +18,7 @@ def send_tg(token: str, chat_id: str, text: str, reply_markup: dict = None):
     except Exception:
         pass
 
-def get_audit_report() -> str:
+def get_audit_report():
     return (
         "🛡️ <b>595 SENTINEL — 12/12 YEŞİL DENETİM RAPORU (REV12)</b>\n\n"
         "✅ 1. GitHub Public & Secrets Kasası: AKTİF\n"
@@ -36,12 +36,15 @@ def get_audit_report() -> str:
         "🟢 <b>GENEL DURUM: 12/12 YEŞİL — SİSTEM TAM GÜVENLİ</b>"
     )
 
-def handle_update(token: str, upd: dict):
+def handle_update(token, upd):
     cb = upd.get("callback_query")
     if cb:
         cid = str(cb["message"]["chat"]["id"])
         data = cb.get("data", "")
-        requests.post(f"https://telegram.org{token}/answerCallbackQuery", json={"callback_query_id": cb["id"]}, timeout=5)
+        try:
+            requests.post(f"https://telegram.org{token}/answerCallbackQuery", json={"callback_query_id": cb["id"]}, timeout=5)
+        except Exception:
+            pass
         if data == "APPROVE_YES":
             send_tg(token, cid, "✅ <b>BƏLİ onaylandı!</b> İşlem bulut hattında yürütülüyor.")
         elif data == "APPROVE_NO":
@@ -73,11 +76,14 @@ def wh_secure():
 @app.route("/", methods=["GET"])
 @app.route("/health", methods=["GET"])
 def health():
+    res = {}
     if MAIN_TOKEN:
-        requests.post(f"https://telegram.org{MAIN_TOKEN}/setWebhook", json={"url": f"{RENDER_URL}/webhook/main"}, timeout=5)
+        r1 = requests.post(f"https://telegram.org{MAIN_TOKEN}/setWebhook", json={"url": f"{RENDER_URL}/webhook/main"}, timeout=5)
+        res["main_wh"] = r1.status_code
     if SECURE_TOKEN:
-        requests.post(f"https://telegram.org{SECURE_TOKEN}/setWebhook", json={"url": f"{RENDER_URL}/webhook/secure"}, timeout=5)
-    return jsonify({"ok": True, "mode": "WEBHOOK-ACTIVE", "ts": datetime.now(timezone.utc).isoformat()}), 200
+        r2 = requests.post(f"https://telegram.org{SECURE_TOKEN}/setWebhook", json={"url": f"{RENDER_URL}/webhook/secure"}, timeout=5)
+        res["secure_wh"] = r2.status_code
+    return jsonify({"ok": True, "mode": "WEBHOOK-ACTIVE", "webhooks": res, "ts": datetime.now(timezone.utc).isoformat()}), 200
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
